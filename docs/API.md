@@ -1,0 +1,104 @@
+﻿# API Documentation — Work Order Scheduling
+
+Base URL: http://localhost:5000
+
+## Authentication (Prototype)
+Role via header: x-role: Dispatcher | Technician | Manager
+
+## Endpoints
+
+### GET /api/health
+Response: { "success": true, "message": "Work Order Scheduling API is running!" }
+
+### GET /api/health/db
+Response: { "success": true, "message": "Database connected" }
+
+### GET /api/technicians?skill=&start=&end=
+Returns technicians with skills. Optional filters.
+Example: GET /api/technicians?skill=Electrical
+Response:
+{
+  "success": true,
+  "data": [
+    { "id": 1, "name": "Arun Kumar", "is_active": 1, "skills": "Electrical,General" }
+  ]
+}
+
+### GET /api/work-orders
+Returns all work orders with required skill name.
+
+### POST /api/work-orders (Dispatcher only)
+Headers: x-role: Dispatcher, Content-Type: application/json
+Body:
+{
+  "customer_ref": "CUST-005",
+  "job_summary": "Fix ceiling fan",
+  "required_skill_id": 1,
+  "priority": "High",
+  "planned_duration_minutes": 60,
+  "service_address": "10 Main St"
+}
+Response 201: { "success": true, "data": { "id": 5 } }
+
+### POST /api/work-orders/:id/assign (Dispatcher only)
+Headers: x-role: Dispatcher
+Body:
+{
+  "technician_id": 1,
+  "planned_start": "2026-12-31T10:00:00",
+  "planned_end": "2026-12-31T11:00:00"
+}
+Success: { "success": true, "data": { "assignmentId": 15 } }
+Errors (400):
+- "Technician lacks required skill"
+- "Assignment outside technician shift"
+- "Overlapping assignment exists for this technician"
+- "Cannot assign work order in status: Assigned"
+
+### POST /api/work-orders/:id/complete (Technician only)
+Headers: x-role: Technician
+Body:
+{
+  "notes": "Fixed the fan",
+  "actual_minutes": 55
+}
+Success: { "success": true }
+Error (400): "Completion notes and positive actual_minutes required"
+
+### POST /api/work-orders/:id/cancel (Dispatcher only)
+Headers: x-role: Dispatcher
+Success: { "success": true }
+
+### GET /api/workload?date=YYYY-MM-DD
+Returns per-technician assignments, planned_minutes, planned_utilisation (%).
+Example: GET /api/workload?date=2026-12-31
+
+## Business Rules Enforced
+- Required skill must match technician's skills
+- Inactive technicians cannot be assigned
+- planned_start < planned_end
+- Assignment must fit inside technician shift (Mon-Fri 09:00-17:00)
+- Half-open interval overlap check: newStart < existingEnd AND existingStart < newEnd
+- Back-to-back (end == next start) allowed
+- Overlap prevented via transaction + FOR UPDATE row locks
+- Assignment + schedule_event saved in same transaction
+- In-progress work cannot be freely reassigned
+- Planned duration and actual_minutes stored separately
+
+### GET /api/dashboard
+Overview stats: total, planned, completed, cancelled, inProgress, assigned, activeTechs, totalTechs, avgUtil, totalMinutes
+
+### GET /api/clients
+Group work orders by customer_ref with counts (total, planned, completed, cancelled)
+
+### GET /api/alerts
+System alerts: unassigned jobs, overloaded technicians (>80% util), in-progress work
+
+### GET /api/reports
+Per-technician stats (assignments, completion %, planned/actual min, utilisation) + skill coverage
+
+### GET /api/skills
+Skills with technician count and work order count
+
+### GET /api/work-orders/:id/events
+Activity timeline (schedule_events rows for the work order)
