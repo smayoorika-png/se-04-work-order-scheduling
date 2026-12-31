@@ -102,3 +102,37 @@ Skills with technician count and work order count
 
 ### GET /api/work-orders/:id/events
 Activity timeline (schedule_events rows for the work order)
+
+## Additional Endpoints (Extended UI)
+
+### GET /api/dashboard
+Overview stats: total, planned, completed, cancelled, inProgress, assigned, activeTechs, totalTechs, avgUtil, totalMinutes
+Response: { success: true, data: { total: 10, planned: 8, completed: 0, cancelled: 1, inProgress: 0, assigned: 1, activeTechs: 4, totalTechs: 4, avgUtil: 3, totalMinutes: 60 } }
+
+### GET /api/clients
+Group work orders by customer_ref with counts
+Response: { success: true, data: [{ customer_ref: "CUST-001", total_orders: 1, planned: 1, completed: 0, cancelled: 0, addresses: "12 MG Road" }] }
+
+### GET /api/alerts
+System alerts: unassigned jobs, overloaded technicians (>80% util), in-progress work
+Response: { success: true, data: [{ type: "warning", title: "Unassigned Jobs", message: "8 work order(s) waiting for dispatch" }] }
+
+### GET /api/reports
+Per-technician stats (assignments, completion %, planned/actual min, utilisation) + skill coverage
+Response: { success: true, data: { techStats: [...], skillStats: [...] } }
+
+### GET /api/skills
+Skills with technician count and work order count
+Response: { success: true, data: [{ id: 1, name: "Electrical", technician_count: 2, order_count: 3 }] }
+
+### GET /api/schedule/week?start=YYYY-MM-DD
+Week view: assignments grouped by day
+Response: { success: true, data: { days: ["2026-12-28", ...], byDay: { "2026-12-28": [...] } } }
+
+### GET /api/job-types
+Job categories grouped by skill with totals
+Response: { success: true, data: [{ id: 1, job_type: "Electrical", total_jobs: 3, total_planned_minutes: 180, qualified_techs: 2 }] }
+
+### GET /api/workflows
+Status transition rules + current counts
+Response: { success: true, data: { workflows: [...], counts: { Planned: 8, Assigned: 1, ... } } }
