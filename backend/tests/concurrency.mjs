@@ -1,49 +1,40 @@
-﻿const base = 'http://localhost:5000';
-const headers = { 'Content-Type': 'application/json', 'x-role': 'Dispatcher' };
-
-async function createWO(ref) {
-  const r = await fetch(base + '/api/work-orders', {
-    method: 'POST', headers,
-    body: JSON.stringify({
-      customer_ref: ref,
-      job_summary: 'Concurrency test',
-      required_skill_id: 1,
-      planned_duration_minutes: 60,
-    })
-  });
-  return (await r.json()).data.id;
+import assert from 'node:assert/strict';
+import { pool } from '../src/db.js';
+const base=process.env.API_URL || 'http://localhost:5000';
+const headers={'Content-Type':'application/json','x-role':'Dispatcher'};
+const ids=[];
+async function create(ref) {
+  const r=await fetch(base+'/api/work-orders',{method:'POST',headers,body:JSON.stringify({
+    customer_ref:ref,job_summary:'Concurrency test',required_skill_id:1,planned_duration_minutes:60,service_address:'Test address'
+  })});
+  const j=await r.json();assert.equal(r.status,201,JSON.stringify(j));ids.push(j.data.id);return j.data.id;
 }
-
-async function assign(woId, techId, start, end) {
-  const r = await fetch(base + '/api/work-orders/' + woId + '/assign', {
-    method: 'POST', headers,
-    body: JSON.stringify({ technician_id: techId, planned_start: start, planned_end: end })
-  });
-  return { status: r.status, body: await r.json() };
+async function assign(id,start,end){
+  const r=await fetch(base+'/api/work-orders/'+id+'/assign',{method:'POST',headers,body:JSON.stringify({technician_id:1,planned_start:start,planned_end:end})});
+  return {id,status:r.status,body:await r.json()};
 }
-
-async function main() {
-  console.log('Creating 2 work orders...');
-  const wo1 = await createWO('CONC-A-' + Date.now());
-  const wo2 = await createWO('CONC-B-' + Date.now());
-  console.log('WO1 =', wo1, ', WO2 =', wo2);
-
-  const start = '2027-01-04T14:00:00';
-const end   = '2027-01-04T15:00:00';
-
-  console.log('Sending 2 concurrent assign requests...');
-  const [r1, r2] = await Promise.all([
-    assign(wo1, 1, start, end),
-    assign(wo2, 1, start, end),
-  ]);
-
-  console.log('Response 1:', JSON.stringify(r1));
-  console.log('Response 2:', JSON.stringify(r2));
-
-  const successes = [r1, r2].filter(r => r.status === 200).length;
-  console.log(successes === 1
-    ? 'PASS: exactly one succeeded'
-    : 'FAIL: expected 1 success, got ' + successes);
+try {
+  // Run against a fresh demo DB; date is a Monday ten weeks ahead of today.
+  const day=new Date(); day.setDate(day.getDate()+((8-day.getDay())%7)+70);
+  const pad=n=>String(n).padStart(2,'0');
+  const d=day.getFullYear()+'-'+pad(day.getMonth()+1)+'-'+pad(day.getDate());
+  const a=await create('CONC-A-'+Date.now()),b=await create('CONC-B-'+Date.now());
+  const results=await Promise.all([assign(a,d+'T14:00:00',d+'T15:00:00'),assign(b,d+'T14:00:00',d+'T15:00:00')]);
+  const winners=results.filter(x=>x.status===200);assert.equal(winners.length,1,JSON.stringify(results));
+  const loser=results.find(x=>x.status!==200);assert.equal(loser.status,400);
+  const [assignments]=await pool.query('SELECT work_order_id,status FROM schedule_assignments WHERE work_order_id IN (?,?)',[a,b]);
+  const [events]=await pool.query('SELECT work_order_id,event_type FROM schedule_events WHERE work_order_id IN (?,?)',[a,b]);
+  const [orders]=await pool.query('SELECT id,status FROM work_orders WHERE id IN (?,?)',[a,b]);
+  assert.equal(assignments.length,1);assert.equal(assignments[0].work_order_id,winners[0].id);
+  assert.equal(events.length,1);assert.equal(events[0].work_order_id,winners[0].id);
+  assert.equal(orders.find(x=>x.id===loser.id).status,'Planned');
+  console.log('PASS: exactly one succeeded; rejected order remains Planned with no assignment or event.');
+} finally {
+  // Only remove test records created by this script.
+  if(ids.length){
+    await pool.query('DELETE FROM schedule_events WHERE work_order_id IN (?)',[ids]);
+    await pool.query('DELETE FROM schedule_assignments WHERE work_order_id IN (?)',[ids]);
+    await pool.query('DELETE FROM work_orders WHERE id IN (?)',[ids]);
   }
-
-main().catch(e => { console.error(e); process.exit(1); });
+  await pool.end();
+}

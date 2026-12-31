@@ -1,14 +1,18 @@
 import { useState, useEffect } from 'react';
+import { LayoutDashboard, Zap, CalendarRange, CalendarDays, ClipboardList, Users, Building2, ChartNoAxesCombined, Bell, Wrench, Tags, Workflow, Settings, CircleHelp, Search, Plus, RefreshCw, ArrowRight, Clock, CheckCircle2, AlertCircle, ChevronRight, ChevronLeft, Menu, X, History, Filter, CalendarClock, Play, ArrowUpRight } from 'lucide-react';
 
-const API = 'http://localhost:5000';
+const API = import.meta.env.VITE_API_URL || 'http://localhost:5000';
+const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+const localTime = d => `${localDate(d)}T${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
+const dateLabel = d => new Date(d+'T00:00:00').toLocaleDateString('en-GB',{weekday:'long', day:'numeric',month:'long',year:'numeric'});
+const minutesText = n => `${Math.floor(n/60)}h ${n%60}m`;
+const pageTitles = {dash:'Overview',quick:'Quick actions',workload:'Dispatch board',schedule:'Weekly schedule',orders:'Work orders',techs:'Technicians',clients:'Clients',reports:'Reports',alerts:'Alerts',skills:'Skills & services',jobTypes:'Job types',workflows:'Workflows',settings:'Settings',help:'Help & support'};
+const pageDescriptions = {dash:'Monitor work orders and field capacity in one place.', workload:'Plan visits, review available capacity and assign qualified technicians.', orders:'Create, track and manage every service request.', techs:'Review technician availability and skill coverage.', schedule:'Review the week’s planned service visits.', reports:'Review operational performance and skill coverage.'};
 const DAY_START_HOUR = 8;
 const TOTAL_HOURS = 10;
 
 const AVATAR_COLORS = [
-  'linear-gradient(135deg,#6366f1,#3b82f6)',
-  'linear-gradient(135deg,#f59e0b,#ef4444)',
-  'linear-gradient(135deg,#10b981,#059669)',
-  'linear-gradient(135deg,#8b5cf6,#ec4899)',
+  '#426b9f', '#8b694b', '#377e76', '#796698',
 ];
 
 function initials(name) {
@@ -31,11 +35,22 @@ function PriorityBadge({ priority }) {
 
 export default function App() {
   const [tab, setTab] = useState('dash');
+  const [techId, setTechId] = useState('1');
+  const [techOpen, setTechOpen] = useState(false);
   const [role, setRole] = useState('Dispatcher');
   const [orders, setOrders] = useState([]);
   const [techs, setTechs] = useState([]);
   const [workload, setWorkload] = useState([]);
-  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+  const [today] = useState(localDate);
+  const [date, setDate] = useState(today);
+  const [search, setSearch] = useState('');
+  const [boardSkill, setBoardSkill] = useState('All');
+  const [boardStatus, setBoardStatus] = useState('All');
+  const [createOpen, setCreateOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [apiError, setApiError] = useState('');
+  const [candidateLoading, setCandidateLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState({ text: '', type: 'success' });
   const [filterStatus, setFilterStatus] = useState('All');
   const [eventsModal, setEventsModal] = useState(null);
@@ -54,13 +69,22 @@ export default function App() {
     const day = d.getDay();
     const diff = d.getDate() - day + (day === 0 ? -6 : 1);
     d.setDate(diff);
-    return d.toISOString().split('T')[0];
+    return localDate(d);
   });
   const [weekData, setWeekData] = useState(null);
   const [jobTypes, setJobTypes] = useState([]);
   const [workflows, setWorkflows] = useState(null);
 
-  const headers = { 'Content-Type': 'application/json', 'x-role': role };
+  const headers = { 'Content-Type': 'application/json', 'x-role': role, 'x-technician-id': techId };
+
+  async function read(path, setter) {
+    try {
+      const response = await fetch(API + path, { headers });
+      const json = await response.json();
+      if (!response.ok || !json.success) throw new Error(json.message || 'Request failed');
+      setter(json.data); setApiError('');
+    } catch (error) { setApiError('Unable to load data. Check that the API and database are running.'); console.error(error); }
+  }
 
   function showMsg(text, type = 'success') {
     setMsg({ text, type });
@@ -68,48 +92,37 @@ export default function App() {
   }
 
   async function loadOrders() {
-    const j = await (await fetch(API + '/api/work-orders')).json();
-    setOrders(j.data || []);
+    await read('/api/work-orders', setOrders);
   }
   async function loadTechs() {
-    const j = await (await fetch(API + '/api/technicians')).json();
-    setTechs(j.data || []);
+    await read('/api/technicians', setTechs);
   }
-  async function loadWorkload() {
-    const j = await (await fetch(API + '/api/workload?date=' + date)).json();
-    setWorkload(j.data || []);
+  async function loadWorkload(day=date) {
+    await read('/api/workload?date=' + (typeof day==='string'?day:date), setWorkload);
   }
   async function loadDash() {
-    const j = await (await fetch(API + '/api/dashboard')).json();
-    setDash(j.data || null);
+    await read('/api/dashboard', setDash);
   }
   async function loadClients() {
-    const j = await (await fetch(API + '/api/clients')).json();
-    setClients(j.data || []);
+    await read('/api/clients', setClients);
   }
   async function loadAlerts() {
-    const j = await (await fetch(API + '/api/alerts')).json();
-    setAlerts(j.data || []);
+    await read('/api/alerts', setAlerts);
   }
   async function loadReports() {
-    const j = await (await fetch(API + '/api/reports')).json();
-    setReports(j.data || null);
+    await read('/api/reports', setReports);
   }
   async function loadSkills() {
-    const j = await (await fetch(API + '/api/skills')).json();
-    setSkills(j.data || []);
+    await read('/api/skills', setSkills);
   }
   async function loadWeek() {
-    const j = await (await fetch(API + '/api/schedule/week?start=' + weekStart)).json();
-    setWeekData(j.data || null);
+    await read('/api/schedule/week?start=' + weekStart, setWeekData);
   }
   async function loadJobTypes() {
-    const j = await (await fetch(API + '/api/job-types')).json();
-    setJobTypes(j.data || []);
+    await read('/api/job-types', setJobTypes);
   }
   async function loadWorkflows() {
-    const j = await (await fetch(API + '/api/workflows')).json();
-    setWorkflows(j.data || null);
+    await read('/api/workflows', setWorkflows);
   }
 
   async function openEvents(woId) {
@@ -119,24 +132,32 @@ export default function App() {
 
   function openAssign(order) {
     setAssignOrder(order);
-    setAssignStart(date + 'T10:00');
-    setAssignEnd(date + 'T11:00');
+    const start = order.status==='Assigned' && order.planned_start ? new Date(order.planned_start) : new Date(date + 'T10:00');
+    if(order.status==='Assigned'&&order.planned_start)setDate(localDate(start));
+    setAssignStart(localTime(start));
+    setAssignEnd(order.status==='Assigned'&&order.planned_end ? localTime(new Date(order.planned_end)) : localTime(new Date(start.getTime() + Number(order.planned_duration_minutes) * 60000)));
+    setSelectedTechId(null); setCandidates([]);
     setTab('workload');
   }
 
   useEffect(() => {
-    async function fetchCandidates() {
-      if (!assignOrder || !assignStart || !assignEnd) return;
-      const url = `${API}/api/technicians?skill=${encodeURIComponent(assignOrder.required_skill)}&start=${encodeURIComponent(assignStart + ':00')}&end=${encodeURIComponent(assignEnd + ':00')}`;
-      const j = await (await fetch(url)).json();
-      setCandidates(j.data || []);
-      setSelectedTechId(null);
-    }
-    fetchCandidates();
-  }, [assignOrder, assignStart, assignEnd]);
+    let ignore = false;
+    setCandidates([]); setSelectedTechId(null);
+    if (!assignOrder || !assignStart || !assignEnd || assignStart >= assignEnd) { setCandidateLoading(false); return; }
+    setCandidateLoading(true);
+    const url = `${API}/api/technicians?skill=${encodeURIComponent(assignOrder.required_skill)}&start=${encodeURIComponent(assignStart + ':00')}&end=${encodeURIComponent(assignEnd + ':00')}&work_order_id=${assignOrder.id}`;
+    fetch(url, {headers}).then(async r => {
+      const j = await r.json();
+      if (!r.ok || !j.success) throw new Error(j.message || 'Could not check availability');
+      if (!ignore) setCandidates(j.data || []);
+    }).catch(error => { if (!ignore) showMsg(error.message, 'error'); }).finally(() => { if (!ignore) setCandidateLoading(false); });
+    return () => { ignore = true; };
+  }, [assignOrder, assignStart, assignEnd,role,techId]);
 
   async function doAssign() {
-    if (!selectedTechId) { showMsg('Select a technician', 'error'); return; }
+    if (!selectedTechId || busy || !candidates.some(c => c.id === selectedTechId && c.available)) { showMsg('Select an available technician', 'error'); return; }
+    setBusy(true);
+    try {
     const body = {
       technician_id: selectedTechId,
       planned_start: assignStart + ':00',
@@ -152,14 +173,16 @@ export default function App() {
     } else {
       showMsg(j.message, 'error');
     }
+    } catch (error) { showMsg('Assignment failed: ' + error.message, 'error'); } finally { setBusy(false); }
   }
 
-  useEffect(() => { loadOrders(); loadTechs(); loadDash(); }, []);
+  useEffect(() => { loadOrders(); loadTechs(); loadDash(); loadSkills(); loadWorkload(); }, [role,techId]);
   useEffect(() => { if (tab === 'workload') loadWorkload(); }, [tab, date]);
   useEffect(() => { if (tab === 'schedule') loadWeek(); }, [tab, weekStart]);
 
   async function createOrder(e) {
     e.preventDefault();
+    try {
     const f = e.target;
     const body = {
       customer_ref: f.customer_ref.value,
@@ -170,8 +193,30 @@ export default function App() {
       service_address: f.service_address.value,
     };
     const j = await (await fetch(API + '/api/work-orders', { method: 'POST', headers, body: JSON.stringify(body) })).json();
-    if (j.success) { showMsg('Work order #' + j.data.id + ' created'); f.reset(); loadOrders(); loadDash(); }
+    if (j.success) { showMsg('Work order #' + j.data.id + ' created'); f.reset(); setCreateOpen(false); loadOrders(); loadDash(); }
     else showMsg(j.message, 'error');
+    } catch (error) { showMsg('Could not create work order: '+error.message, 'error'); }
+  }
+
+  async function createTechnician(e) {
+    e.preventDefault();
+    const f=e.currentTarget;
+    const skillIds=Array.from(f.querySelectorAll('input[name=skills]:checked')).map(x=>Number(x.value));
+    if(!skillIds.length){showMsg('Select at least one skill','error');return;}
+    try{
+      const response=await fetch(API+'/api/technicians',{method:'POST',headers,body:JSON.stringify({name:f.name.value,is_active:f.is_active.checked,skill_ids:skillIds,start_time:f.start_time.value,end_time:f.end_time.value})});
+      const j=await response.json();if(!j.success)throw new Error(j.message);
+      showMsg('Technician added');setTechOpen(false);loadTechs();loadWorkload();loadDash();loadSkills();
+    }catch(error){showMsg(error.message,'error');}
+  }
+
+  async function startOrder(woId) {
+    try {
+      const response = await fetch(API + '/api/work-orders/' + woId + '/start', {method:'POST', headers});
+      const j = await response.json();
+      if (!response.ok || !j.success) throw new Error(j.message);
+      showMsg('Started work order #' + woId); loadOrders(); loadDash(); loadWorkload();
+    } catch (error) { showMsg(error.message, 'error'); }
   }
 
   async function completeOrder(e, woId) {
@@ -191,129 +236,106 @@ export default function App() {
     loadOrders(); loadWorkload(); loadDash();
   }
 
-  const stats = {
-    total: orders.length,
-    planned: orders.filter(o => o.status === 'Planned').length,
-    assigned: orders.filter(o => o.status === 'Assigned' || o.status === 'In progress').length,
-    completed: orders.filter(o => o.status === 'Completed').length,
-  };
-
   const statuses = ['All', 'Planned', 'Assigned', 'In progress', 'Completed', 'Cancelled'];
-  const filteredOrders = filterStatus === 'All' ? orders : orders.filter(o => o.status === filterStatus);
+  const filteredOrders = orders.filter(o => (filterStatus === 'All' || o.status === filterStatus) && [o.id,o.customer_ref,o.job_summary,o.required_skill,o.service_address].some(v=>String(v ?? '').toLowerCase().includes(search.toLowerCase())));
+  const unassigned = orders.filter(o => o.status === 'Planned');
+  const navigate = (target) => { if(target==='dash') {setDate(today);loadWorkload(today);} setTab(target); setSidebarOpen(false); setSearch(''); };
+  const moveDay = n => { const d = new Date(date+'T12:00:00'); d.setDate(d.getDate()+n); setDate(localDate(d)); };
+  const boardRows = workload.filter(t=>boardSkill === 'All' || t.skills?.includes(boardSkill));
+  const availableCount = candidates.filter(c=>c.available).length;
+  const refresh = () => { loadOrders(); loadTechs(); loadDash(); loadWorkload(); if(tab==='schedule')loadWeek(); };
+
 
   return (
     <div className="app-shell">
-      <aside className="sidebar">
+      <aside className={`sidebar ${sidebarOpen ? 'mobile-open' : ''}`}>
         <div className="brand">
-          <div className="brand-logo">F</div>
+          <div className="brand-logo"><Workflow size={24} strokeWidth={2.2}/></div>
           <div>
             <div className="brand-name">FieldOps</div>
-            <div className="brand-tag">Dispatch & Capacity</div>
+            <div className="brand-tag">Field service workspace</div>
           </div>
         </div>
 
         <div style={{ overflowY: 'auto' }}>
           <div className="nav-label">OPERATIONS</div>
-          <button className={`nav-btn ${tab === 'dash' ? 'active' : ''}`} onClick={() => { setTab('dash'); loadDash(); }}>
-            <span className="nav-icon">🏠</span> Dashboard
+          <button className={`nav-btn ${tab === 'dash' ? 'active' : ''}`} onClick={() => { navigate('dash'); loadDash(); }}>
+            <span className="nav-icon"><LayoutDashboard size={18} strokeWidth={1.8}/></span> Overview
           </button>
-          <button className={`nav-btn ${tab === 'quick' ? 'active' : ''}`} onClick={() => setTab('quick')}>
-            <span className="nav-icon">⚡</span> Quick Actions
+          <button className={`nav-btn ${tab === 'quick' ? 'active' : ''}`} onClick={() => navigate('quick')}>
+            <span className="nav-icon"><Zap size={18} strokeWidth={1.8}/></span> Quick Actions
           </button>
-          <button className={`nav-btn ${tab === 'workload' ? 'active' : ''}`} onClick={() => { setTab('workload'); loadWorkload(); }}>
-            <span className="nav-icon">📊</span> Dispatch Board
+          <button className={`nav-btn ${tab === 'workload' ? 'active' : ''}`} onClick={() => { navigate('workload'); loadWorkload(); }}>
+            <span className="nav-icon"><CalendarRange size={18} strokeWidth={1.8}/></span> Dispatch Board
           </button>
-          <button className={`nav-btn ${tab === 'schedule' ? 'active' : ''}`} onClick={() => { setTab('schedule'); loadWeek(); }}>
-            <span className="nav-icon">📅</span> Schedule
+          <button className={`nav-btn ${tab === 'schedule' ? 'active' : ''}`} onClick={() => { navigate('schedule'); loadWeek(); }}>
+            <span className="nav-icon"><CalendarDays size={18} strokeWidth={1.8}/></span> Schedule
           </button>
-          <button className={`nav-btn ${tab === 'orders' ? 'active' : ''}`} onClick={() => { setTab('orders'); loadOrders(); }}>
-            <span className="nav-icon">📋</span> Jobs <span className="nav-badge">{orders.length}</span>
+          <button className={`nav-btn ${tab === 'orders' ? 'active' : ''}`} onClick={() => { navigate('orders'); loadOrders(); }}>
+            <span className="nav-icon"><ClipboardList size={18} strokeWidth={1.8}/></span> Jobs <span className="nav-badge">{orders.length}</span>
           </button>
-          <button className={`nav-btn ${tab === 'techs' ? 'active' : ''}`} onClick={() => { setTab('techs'); loadTechs(); }}>
-            <span className="nav-icon">👷</span> Technicians <span className="nav-badge">{techs.length}</span>
+          <button className={`nav-btn ${tab === 'techs' ? 'active' : ''}`} onClick={() => { navigate('techs'); loadTechs(); }}>
+            <span className="nav-icon"><Users size={18} strokeWidth={1.8}/></span> Technicians <span className="nav-badge">{techs.length}</span>
           </button>
-          <button className={`nav-btn ${tab === 'clients' ? 'active' : ''}`} onClick={() => { setTab('clients'); loadClients(); }}>
-            <span className="nav-icon">🏢</span> Clients
+          <button className={`nav-btn ${tab === 'clients' ? 'active' : ''}`} onClick={() => { navigate('clients'); loadClients(); }}>
+            <span className="nav-icon"><Building2 size={18} strokeWidth={1.8}/></span> Clients
           </button>
-          <button className={`nav-btn ${tab === 'reports' ? 'active' : ''}`} onClick={() => { setTab('reports'); loadReports(); }}>
-            <span className="nav-icon">📈</span> Reports
+          <button className={`nav-btn ${tab === 'reports' ? 'active' : ''}`} onClick={() => { navigate('reports'); loadReports(); }}>
+            <span className="nav-icon"><ChartNoAxesCombined size={18} strokeWidth={1.8}/></span> Reports
           </button>
-          <button className={`nav-btn ${tab === 'alerts' ? 'active' : ''}`} onClick={() => { setTab('alerts'); loadAlerts(); }}>
-            <span className="nav-icon">🔔</span> Alerts
+          <button className={`nav-btn ${tab === 'alerts' ? 'active' : ''}`} onClick={() => { navigate('alerts'); loadAlerts(); }}>
+            <span className="nav-icon"><Bell size={18} strokeWidth={1.8}/></span> Alerts
           </button>
 
           <div className="nav-label" style={{ marginTop: 16 }}>CONFIGURATION</div>
-          <button className={`nav-btn ${tab === 'skills' ? 'active' : ''}`} onClick={() => { setTab('skills'); loadSkills(); }}>
-            <span className="nav-icon">🛠</span> Skills & Services
+          <button className={`nav-btn ${tab === 'skills' ? 'active' : ''}`} onClick={() => { navigate('skills'); loadSkills(); }}>
+            <span className="nav-icon"><Wrench size={18} strokeWidth={1.8}/></span> Skills & Services
           </button>
-          <button className={`nav-btn ${tab === 'jobTypes' ? 'active' : ''}`} onClick={() => { setTab('jobTypes'); loadJobTypes(); }}>
-            <span className="nav-icon">🏷️</span> Job Types
+          <button className={`nav-btn ${tab === 'jobTypes' ? 'active' : ''}`} onClick={() => { navigate('jobTypes'); loadJobTypes(); }}>
+            <span className="nav-icon"><Tags size={18} strokeWidth={1.8}/></span> Job Types
           </button>
-          <button className={`nav-btn ${tab === 'workflows' ? 'active' : ''}`} onClick={() => { setTab('workflows'); loadWorkflows(); }}>
-            <span className="nav-icon">🔄</span> Workflows
+          <button className={`nav-btn ${tab === 'workflows' ? 'active' : ''}`} onClick={() => { navigate('workflows'); loadWorkflows(); }}>
+            <span className="nav-icon"><Workflow size={18} strokeWidth={1.8}/></span> Workflows
           </button>
-          <button className={`nav-btn ${tab === 'settings' ? 'active' : ''}`} onClick={() => setTab('settings')}>
-            <span className="nav-icon">⚙️</span> Settings
+          <button className={`nav-btn ${tab === 'settings' ? 'active' : ''}`} onClick={() => navigate('settings')}>
+            <span className="nav-icon"><Settings size={18} strokeWidth={1.8}/></span> Settings
           </button>
-          <button className={`nav-btn ${tab === 'help' ? 'active' : ''}`} onClick={() => setTab('help')}>
-            <span className="nav-icon">❓</span> Help & Support
+          <button className={`nav-btn ${tab === 'help' ? 'active' : ''}`} onClick={() => navigate('help')}>
+            <span className="nav-icon"><CircleHelp size={18} strokeWidth={1.8}/></span> Help & Support
           </button>
         </div>
 
         <div className="role-panel">
-          <label>Active Role (x-role)</label>
-          <select value={role} onChange={e => setRole(e.target.value)}>
+          <label>Demo session role</label>
+          <select value={role} onChange={e => { setRole(e.target.value); setAssignOrder(null); setCreateOpen(false); navigate(e.target.value === 'Technician' ? 'orders' : 'dash'); }}>
             <option value="Dispatcher">Dispatcher</option>
             <option value="Technician">Technician</option>
             <option value="Manager">Manager</option>
           </select>
+          {role==='Technician'&&<select aria-label="Select technician identity" value={techId} onChange={e=>setTechId(e.target.value)} style={{marginTop:8}}>{techs.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select>}
         </div>
       </aside>
 
       <main className="main">
         <header className="top-header">
-          <div className="top-search">
-            <input placeholder="Search work orders, technicians..." />
-          </div>
+          <div className="breadcrumb"><button className="icon-btn mobile-menu" aria-label="Open navigation" onClick={()=>setSidebarOpen(!sidebarOpen)}><Menu size={20}/></button><span>Workspace</span><ChevronRight size={15}/><strong>{pageTitles[tab]}</strong></div>
           <div className="top-actions">
-            <button className="icon-btn">🔔</button>
-            <button className="icon-btn">⚙️</button>
-            <div className="user-chip">
-              <div className="user-avatar">{role[0]}</div>
-              <div>
-                <div className="user-name">{role}</div>
-                <div className="user-role">SE-04 Session</div>
-              </div>
-            </div>
+            <form className="top-search" onSubmit={e=>{e.preventDefault();setTab('orders');setFilterStatus('All');}}><Search size={17}/><input aria-label="Search work orders" placeholder="Search work orders…" value={search} onChange={e=>setSearch(e.target.value)}/></form>
+            <button className="icon-btn" aria-label="Open alerts" onClick={()=>{navigate('alerts');loadAlerts();}}><Bell size={19}/></button>
+            <div className="user-chip"><div className="user-avatar">{role[0]}</div><div><div className="user-name">{role}</div><div className="user-role">Demo workspace</div></div></div>
           </div>
         </header>
-
         <div className="content">
           <div className="page-head">
-            <h1 className="page-title">
-              {tab === 'dash' && 'Dashboard'}
-              {tab === 'quick' && 'Quick Actions'}
-              {tab === 'workload' && 'Dispatch Board'}
-              {tab === 'schedule' && 'Schedule'}
-              {tab === 'orders' && 'Work Orders'}
-              {tab === 'techs' && 'Technician Directory'}
-              {tab === 'clients' && 'Clients'}
-              {tab === 'reports' && 'Reports & Analytics'}
-              {tab === 'alerts' && 'Alerts'}
-              {tab === 'skills' && 'Skills & Services'}
-              {tab === 'jobTypes' && 'Job Types'}
-              {tab === 'workflows' && 'Workflows'}
-              {tab === 'settings' && 'Settings'}
-              {tab === 'help' && 'Help & Support'}
-            </h1>
-            <div className="page-sub">Neirah Tech SE-04 · Smart Dispatch & Capacity Management</div>
-          </div>
-
-          {msg.text && (
-            <div className={`alert ${msg.type === 'error' ? 'alert-error' : 'alert-success'}`}>
-              {msg.type === 'error' ? '⚠️' : '✅'} {msg.text}
+            <div><h1 className="page-title">{pageTitles[tab]}</h1><div className="page-sub">{pageDescriptions[tab] || 'Review workspace information and configuration.'}</div></div>
+            <div className="page-actions">
+              {role==='Dispatcher' && tab==='techs' && <button className="btn" onClick={()=>{setTechOpen(true);loadSkills();}}><Plus size={18}/> New technician</button>}
+              {tab==='dash' && <button className="btn btn-ghost" onClick={()=>navigate('workload')}><CalendarRange size={16}/> Dispatch board</button>}
+              {role==='Dispatcher' && ['dash','orders','workload'].includes(tab) && <button className="btn" onClick={()=>{setCreateOpen(true);loadSkills();}}><Plus size={18}/> New work order</button>}
             </div>
-          )}
+          </div>
+          {apiError && <div className="alert alert-error" role="alert"><AlertCircle size={18}/><span>{apiError}</span><button className="btn btn-ghost btn-sm" onClick={refresh}>Retry</button></div>}
+          {msg.text && <div className={`toast ${msg.type==='error'?'alert-error':'alert-success'}`} role="status">{msg.type==='error'?<AlertCircle size={19}/>:<CheckCircle2 size={19}/>}<span>{msg.text}</span><button className="icon-btn" aria-label="Dismiss message" onClick={()=>setMsg({text:'',type:'success'})}><X size={16}/></button></div>}
 
           {/* SCHEDULE */}
           {tab === 'schedule' && (
@@ -327,14 +349,14 @@ export default function App() {
                   <button className="btn btn-ghost btn-sm" onClick={() => {
                     const d = new Date(weekStart);
                     d.setDate(d.getDate() - 7);
-                    setWeekStart(d.toISOString().split('T')[0]);
-                  }}>← Prev</button>
+                    setWeekStart(localDate(d));
+                  }}>Previous</button>
                   <input type="date" value={weekStart} onChange={e => setWeekStart(e.target.value)} style={{ maxWidth: 160 }} />
                   <button className="btn btn-ghost btn-sm" onClick={() => {
                     const d = new Date(weekStart);
                     d.setDate(d.getDate() + 7);
-                    setWeekStart(d.toISOString().split('T')[0]);
-                  }}>Next →</button>
+                    setWeekStart(localDate(d));
+                  }}>Next</button>
                   <button className="btn btn-sm" onClick={loadWeek}>Load</button>
                 </div>
               </div>
@@ -344,7 +366,7 @@ export default function App() {
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 8 }}>
                   {weekData.days.map(d => {
                     const dateObj = new Date(d + 'T00:00:00');
-                    const isToday = d === new Date().toISOString().split('T')[0];
+                    const isToday = d === localDate();
                     const dayJobs = weekData.byDay[d] || [];
                     return (
                       <div key={d} style={{
@@ -394,12 +416,12 @@ export default function App() {
                   <div className="panel-sub">Common dispatcher tasks</div>
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12 }}>
-                  <button className="btn" onClick={() => setTab('orders')}>📋 View All Jobs</button>
-                  <button className="btn" onClick={() => setTab('workload')}>📊 Open Dispatch Board</button>
-                  <button className="btn" onClick={() => { setTab('alerts'); loadAlerts(); }}>🔔 Check Alerts</button>
-                  <button className="btn" onClick={() => { setTab('reports'); loadReports(); }}>📈 View Reports</button>
-                  <button className="btn" onClick={() => { setTab('clients'); loadClients(); }}>🏢 Client List</button>
-                  <button className="btn" onClick={() => { setTab('techs'); loadTechs(); }}>👷 Technicians</button>
+                  <button className="btn" onClick={() => navigate('orders')}><ClipboardList size={16}/> View All Jobs</button>
+                  <button className="btn" onClick={() => navigate('workload')}><CalendarRange size={16}/> Open Dispatch Board</button>
+                  <button className="btn" onClick={() => { navigate('alerts'); loadAlerts(); }}><Bell size={16}/> Check Alerts</button>
+                  <button className="btn" onClick={() => { navigate('reports'); loadReports(); }}><ChartNoAxesCombined size={16}/> View Reports</button>
+                  <button className="btn" onClick={() => { navigate('clients'); loadClients(); }}><Building2 size={16}/> Client List</button>
+                  <button className="btn" onClick={() => { navigate('techs'); loadTechs(); }}><Users size={16}/> Technicians</button>
                 </div>
               </div>
               <div className="panel">
@@ -421,384 +443,83 @@ export default function App() {
             </div>
           )}
 
-          {/* DASHBOARD */}
+          {/* OVERVIEW */}
           {tab === 'dash' && (
             <>
-              {!dash && <div className="empty">Loading dashboard...</div>}
-              {dash && (
-                <>
-                  <div className="stats-grid">
-                    <div className="stat-card blue">
-                      <div className="stat-icon">📋</div>
-                      <div className="stat-label">Total Tasks</div>
-                      <div className="stat-value">{dash.total}</div>
-                      <div className="stat-trend">All work orders</div>
-                    </div>
-                    <div className="stat-card green">
-                      <div className="stat-icon">✅</div>
-                      <div className="stat-label">Completed</div>
-                      <div className="stat-value">{dash.completed}</div>
-                      <div className="stat-trend">{dash.total > 0 ? Math.round((dash.completed / dash.total) * 100) : 0}% completion rate</div>
-                    </div>
-                    <div className="stat-card amber">
-                      <div className="stat-icon">⏳</div>
-                      <div className="stat-label">Unassigned</div>
-                      <div className="stat-value">{dash.planned}</div>
-                      <div className="stat-trend">Needs dispatch</div>
-                    </div>
-                    <div className="stat-card purple">
-                      <div className="stat-icon">⚡</div>
-                      <div className="stat-label">In Progress</div>
-                      <div className="stat-value">{dash.inProgress + dash.assigned}</div>
-                      <div className="stat-trend">Active assignments</div>
-                    </div>
-                  </div>
-
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20, marginBottom: 20 }}>
-                    <div className="panel" style={{ marginBottom: 0 }}>
-                      <div className="panel-header">
-                        <div>
-                          <div className="panel-title">Fleet Utilisation</div>
-                          <div className="panel-sub">Average across active technicians</div>
-                        </div>
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 24, padding: '16px 0' }}>
-                        <div style={{
-                          width: 140, height: 140, borderRadius: '50%',
-                          background: `conic-gradient(#3b82f6 ${dash.avgUtil}%, #e2e8f0 0)`,
-                          display: 'flex', alignItems: 'center', justifyContent: 'center',
-                        }}>
-                          <div style={{
-                            width: 108, height: 108, borderRadius: '50%', background: '#fff',
-                            display: 'flex', alignItems: 'center', justifyContent: 'center',
-                            flexDirection: 'column'
-                          }}>
-                            <div style={{ fontSize: 28, fontWeight: 800 }}>{dash.avgUtil}%</div>
-                            <div style={{ fontSize: 11, color: '#64748b' }}>avg util</div>
-                          </div>
-                        </div>
-                        <div style={{ flex: 1 }}>
-                          <div style={{ marginBottom: 10 }}>
-                            <div style={{ fontSize: 12, color: '#64748b' }}>Active Technicians</div>
-                            <div style={{ fontSize: 22, fontWeight: 700 }}>{dash.activeTechs} / {dash.totalTechs}</div>
-                          </div>
-                          <div>
-                            <div style={{ fontSize: 12, color: '#64748b' }}>Total Planned Minutes</div>
-                            <div style={{ fontSize: 22, fontWeight: 700 }}>{dash.totalMinutes} min</div>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="panel" style={{ marginBottom: 0 }}>
-                      <div className="panel-header">
-                        <div>
-                          <div className="panel-title">Status Breakdown</div>
-                          <div className="panel-sub">Work order distribution</div>
-                        </div>
-                      </div>
-                      {[
-                        { label: 'Planned', value: dash.planned, color: '#6366f1' },
-                        { label: 'Assigned', value: dash.assigned, color: '#3b82f6' },
-                        { label: 'In progress', value: dash.inProgress, color: '#f59e0b' },
-                        { label: 'Completed', value: dash.completed, color: '#10b981' },
-                        { label: 'Cancelled', value: dash.cancelled, color: '#ef4444' },
-                      ].map(row => (
-                        <div key={row.label} style={{ marginBottom: 12 }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 4 }}>
-                            <span style={{ fontWeight: 600 }}>{row.label}</span>
-                            <span style={{ color: '#64748b' }}>{row.value}</span>
-                          </div>
-                          <div style={{ height: 8, background: '#e2e8f0', borderRadius: 999 }}>
-                            <div style={{
-                              height: '100%', borderRadius: 999, background: row.color,
-                              width: dash.total > 0 ? (row.value / dash.total * 100) + '%' : '0%',
-                              transition: 'width 0.4s'
-                            }} />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </>
-              )}
+              <div className="section-line"><div><CalendarDays size={17}/><strong>{dateLabel(today)}</strong></div><button className="btn btn-ghost btn-sm" onClick={refresh}><RefreshCw size={14}/> Refresh</button></div>
+              <div className="stats-grid">
+                {[
+                  {label:'Total work orders', value:dash?.total, detail:'Across all statuses', Icon:ClipboardList, color:'blue'},
+                  {label:'Awaiting assignment', value:dash?.planned, detail:'Ready for dispatch', Icon:Clock, color:'amber'},
+                  {label:'Active assignments', value:dash ? dash.assigned + dash.inProgress : null, detail:'Assigned and in progress', Icon:CalendarClock, color:'purple'},
+                  {label:'Completed orders', value:dash?.completed, detail:dash?.total ? Math.round(dash.completed/dash.total*100)+'% completion rate':'All completed jobs', Icon:CheckCircle2, color:'green'}
+                ].map(({label,value,detail,Icon,color})=><div className={`stat-card ${color}`} key={label}><div className="stat-card-top"><span className="stat-label">{label}</span><div className="stat-icon"><Icon size={19} strokeWidth={1.8}/></div></div><div className="stat-value">{value ?? '–'}</div><div className="stat-trend">{detail}</div></div>)}
+              </div>
+              <div className="dashboard-grid">
+                <section className="panel queue-dashboard">
+                  <div className="panel-header"><div><h2 className="panel-title">Needs assignment</h2><div className="panel-sub">{unassigned.length} work orders in the queue</div></div><button className="text-btn" onClick={()=>{navigate('orders');setFilterStatus('Planned');}}>View all <ArrowRight size={15}/></button></div>
+                  {unassigned.length ? unassigned.slice(0,5).map(o=><div className="queue-row" key={o.id}><div className="queue-icon"><ClipboardList size={19}/></div><div className="queue-info"><strong>{o.job_summary}</strong><span>WO-{String(o.id).padStart(3,'0')} · {o.required_skill} · {o.planned_duration_minutes} min</span></div><PriorityBadge priority={o.priority}/>{role==='Dispatcher' && <button className="icon-btn" title="Assign work order" aria-label={'Assign '+o.job_summary} onClick={()=>openAssign(o)}><ArrowRight size={17}/></button>}</div>):<div className="empty"><CheckCircle2 size={28}/><strong>All caught up</strong><span>No work orders awaiting assignment.</span></div>}
+                </section>
+                <section className="panel capacity-dashboard">
+                  <div className="panel-header"><div><h2 className="panel-title">Today's technician capacity</h2><div className="panel-sub">Planned workload by shift</div></div><button className="text-btn" onClick={()=>{setDate(localDate());navigate('workload');}}>Board <ArrowUpRight size={15}/></button></div>
+                  {workload.length ? workload.map((t,i)=><div className="capacity-item" key={t.id}><div className="capacity-person"><div className="tech-avatar" style={{background:AVATAR_COLORS[i%4]}}>{initials(t.name)}</div><strong>{t.name}</strong><span>{t.shift_start ? t.planned_utilisation+'%' : 'Off shift'}</span></div><div className="util-bar"><div className="util-fill" style={{width:Math.min(100,t.planned_utilisation)+'%'}}/></div><div className="capacity-meta">{t.shift_start ? minutesText(t.planned_minutes)+' planned · '+minutesText(t.free_minutes ?? Math.max(0,480-t.planned_minutes))+' free':'No shift scheduled'}</div></div>):<div className="empty">No technician capacity loaded.</div>}
+                </section>
+              </div>
+              <section className="panel status-overview">
+                <div className="panel-header"><div><h2 className="panel-title">Work order distribution</h2><div className="panel-sub">Current status across all orders</div></div><button className="text-btn" onClick={()=>navigate('reports')}>Reports <ArrowRight size={15}/></button></div>
+                {dash && <><div className="status-track">{[{key:'planned',color:'#94a3b8'},{key:'assigned',color:'#3879c6'},{key:'inProgress',color:'#d39b38'},{key:'completed',color:'#3b927c'},{key:'cancelled',color:'#c87979'}].map(x=><div key={x.key} style={{background:x.color,width:(dash.total?dash[x.key]/dash.total*100:0)+'%'}}/>)}</div><div className="status-legend">{[['Planned','planned','#94a3b8'],['Assigned','assigned','#3879c6'],['In progress','inProgress','#d39b38'],['Completed','completed','#3b927c'],['Cancelled','cancelled','#c87979']].map(([label,k,c])=><div key={k}><i style={{background:c}}/><span>{label}</span><strong>{dash[k]}</strong></div>)}</div></>}
+              </section>
             </>
           )}
 
           {/* DISPATCH BOARD */}
           {tab === 'workload' && (
-            <div className="gantt-layout">
-              <div className="gantt-panel">
-                <div className="gantt-toolbar">
-                  <div>
-                    <div className="gantt-title">{new Date(date + 'T00:00:00').toDateString()}</div>
-                    <div className="gantt-sub">{workload.length} technicians · 08:00–18:00 window</div>
-                  </div>
-                  <div className="gantt-controls">
-                    <input type="date" value={date} onChange={e => setDate(e.target.value)} style={{ maxWidth: 160 }} />
-                    <button className="btn btn-ghost btn-sm" onClick={loadWorkload}>↻ Refresh</button>
-                  </div>
-                </div>
-
-                <div className="gantt-grid">
-                  <div className="gantt-grid-header">Technician</div>
-                  <div className="gantt-hours">
-                    {Array.from({ length: TOTAL_HOURS }).map((_, i) => (
-                      <div key={i} className="gantt-hour-cell">
-                        {String(DAY_START_HOUR + i).padStart(2, '0')}:00
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {workload.map((t, ti) => {
-                  const active = (t.assignments || []).filter(a => a.status !== 'Completed' && a.status !== 'Cancelled');
-                  const util = t.planned_utilisation;
-                  const statusDot = util >= 90 ? 'red' : util >= 50 ? 'amber' : 'green';
-                  const statusLabel = util >= 90 ? 'Overloaded' : util >= 50 ? 'Busy' : 'Available';
-
-                  let shiftBand = null;
-                  if (t.shift_start && t.shift_end) {
-                    const [sh, sm] = t.shift_start.split(':').map(Number);
-                    const [eh, em] = t.shift_end.split(':').map(Number);
-                    const left = ((sh + sm / 60 - DAY_START_HOUR) / TOTAL_HOURS) * 100;
-                    const width = (((eh + em / 60) - (sh + sm / 60)) / TOTAL_HOURS) * 100;
-                    shiftBand = <div className="gantt-shift-band" style={{ left: left + '%', width: width + '%' }} />;
-                  }
-
-                  return (
-                    <div key={t.id} className="gantt-row">
-                      <div className="gantt-tech-cell">
-                        <div className="gantt-tech-name">
-                          <div className="tech-avatar" style={{ background: AVATAR_COLORS[ti % AVATAR_COLORS.length] }}>
-                            {initials(t.name)}
-                          </div>
-                          {t.name}
-                        </div>
-                        <div className="gantt-tech-skills">
-                          {(t.skills || []).map(s => <span key={s} className="gantt-tech-skill">{s}</span>)}
-                        </div>
-                        <div className="gantt-tech-status">
-                          <span className={`status-dot ${statusDot}`} />
-                          {statusLabel} · {util}%
-                        </div>
-                      </div>
-
-                      <div className="gantt-track">
-                        {shiftBand}
-                        {active.length === 0 && <div className="gantt-empty-row">No assignments</div>}
-                        {active.map(a => {
-                          const s = new Date(a.planned_start);
-                          const e = new Date(a.planned_end);
-                          const left = Math.max(0, Math.min(100, ((s.getHours() + s.getMinutes() / 60 - DAY_START_HOUR) / TOTAL_HOURS) * 100));
-                          const width = Math.max(4, ((e - s) / 3600000 / TOTAL_HOURS) * 100);
-                          let cls = 'gantt-job ';
-                          if (a.status === 'In progress') cls += 's-in-progress';
-                          else if (a.status === 'Completed') cls += 's-completed';
-                          else if (a.priority === 'High') cls += 'p-high';
-                          else if (a.priority === 'Medium') cls += 'p-medium';
-                          else cls += 'p-low';
-                          return (
-                            <div key={a.id} className={cls} style={{ left: left + '%', width: `calc(${width}% - 4px)` }}
-                                 title={`${a.job_summary} · ${a.status}`}>
-                              <div className="gantt-job-title">{a.job_summary}</div>
-                              <div className="gantt-job-time">{s.toTimeString().slice(0, 5)}–{e.toTimeString().slice(0, 5)}</div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div className="assign-panel">
-                <div className="assign-panel-title">Assign Technician</div>
-                <div className="assign-panel-sub">Smart match by skill, availability & capacity</div>
-
-                {!assignOrder && (
-                  <div className="empty" style={{ padding: '24px 8px' }}>
-                    Select a Planned job → "🚀 Assign (Smart Match)"
-                  </div>
-                )}
-
-                {assignOrder && (
-                  <>
-                    <div style={{ background: '#f8fafc', borderRadius: 10, padding: 12, marginBottom: 14, border: '1px solid #e2e8f0' }}>
-                      <div style={{ fontWeight: 700, fontSize: 13 }}>#{assignOrder.id} · {assignOrder.job_summary}</div>
-                      <div style={{ fontSize: 11, color: '#64748b' }}>
-                        {assignOrder.required_skill} · {assignOrder.planned_duration_minutes} min
-                      </div>
-                    </div>
-
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 12 }}>
-                      <div>
-                        <div style={{ fontSize: 11, color: '#64748b', marginBottom: 4 }}>Start</div>
-                        <input type="datetime-local" value={assignStart} onChange={e => setAssignStart(e.target.value)} />
-                      </div>
-                      <div>
-                        <div style={{ fontSize: 11, color: '#64748b', marginBottom: 4 }}>End</div>
-                        <input type="datetime-local" value={assignEnd} onChange={e => setAssignEnd(e.target.value)} />
-                      </div>
-                    </div>
-
-                    <div style={{ fontSize: 11, fontWeight: 700, color: '#475569', marginBottom: 8 }}>
-                      ELIGIBLE TECHNICIANS ({candidates.length})
-                    </div>
-
-                    {candidates.map(c => (
-                      <div key={c.id}
-                           className={`candidate ${selectedTechId === c.id ? 'selected' : ''}`}
-                           onClick={() => setSelectedTechId(c.id)}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <div style={{ fontWeight: 700, fontSize: 13 }}>{c.name}</div>
-                          <span className={`match-pill ${c.match_score >= 85 ? 'best' : c.match_score >= 65 ? 'good' : 'fair'}`}>
-                            {c.match_score}%
-                          </span>
-                        </div>
-                        <div style={{ fontSize: 11, color: '#64748b', marginTop: 4 }}>
-                          {c.match_label} {c.available ? '· ✅ Available' : '· ❌ Conflict'}
-                        </div>
-                      </div>
-                    ))}
-
-                    <button className="btn" style={{ width: '100%', marginTop: 12 }} disabled={!selectedTechId} onClick={doAssign}>
-                      🚀 Assign & Dispatch
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* WORK ORDERS */}
-          {tab === 'orders' && (
             <>
-              <div className="stats-grid">
-                <div className="stat-card blue">
-                  <div className="stat-icon">📋</div>
-                  <div className="stat-label">Total Jobs</div>
-                  <div className="stat-value">{stats.total}</div>
-                </div>
-                <div className="stat-card amber">
-                  <div className="stat-icon">⏳</div>
-                  <div className="stat-label">Planned</div>
-                  <div className="stat-value">{stats.planned}</div>
-                </div>
-                <div className="stat-card purple">
-                  <div className="stat-icon">⚡</div>
-                  <div className="stat-label">Active</div>
-                  <div className="stat-value">{stats.assigned}</div>
-                </div>
-                <div className="stat-card green">
-                  <div className="stat-icon">✅</div>
-                  <div className="stat-label">Completed</div>
-                  <div className="stat-value">{stats.completed}</div>
-                </div>
-              </div>
-
-              {role === 'Dispatcher' && (
-                <div className="panel">
-                  <div className="panel-header">
-                    <div className="panel-title">Create Work Order</div>
+              <section className="panel board-summary"><div className="board-summary-item"><span>Technicians on shift</span><strong>{workload.filter(t=>t.is_active && t.shift_start).length}</strong></div><div className="board-summary-item"><span>Scheduled visits</span><strong>{workload.reduce((n,t)=>n+(t.assignments||[]).length,0)}</strong></div><div className="board-summary-item"><span>Unassigned orders</span><strong>{unassigned.length}</strong></div><div className="board-summary-item"><span>Free capacity</span><strong>{minutesText(workload.reduce((n,t)=>n+(t.is_active&&t.shift_start ? (t.free_minutes ?? Math.max(0,480-t.planned_minutes)):0),0))}</strong></div></section>
+              <div className="gantt-layout">
+                <section className="gantt-panel">
+                  <div className="gantt-toolbar"><div><h2 className="gantt-title">{dateLabel(date)}</h2><div className="gantt-sub">Daily technician schedule · 08:00–18:00</div></div><div className="gantt-controls"><button className="icon-btn" aria-label="Previous day" onClick={()=>moveDay(-1)}><ChevronLeft size={17}/></button><input type="date" aria-label="Schedule date" value={date} onChange={e=>e.target.value&&setDate(e.target.value)}/><button className="icon-btn" aria-label="Next day" onClick={()=>moveDay(1)}><ChevronRight size={17}/></button><button className="icon-btn" aria-label="Refresh board" onClick={loadWorkload}><RefreshCw size={15}/></button></div></div>
+                  <div className="board-filters"><Filter size={15}/><select aria-label="Filter technician skills" value={boardSkill} onChange={e=>setBoardSkill(e.target.value)}><option value="All">All skills</option>{[...new Set(workload.flatMap(t=>t.skills||[]))].map(s=><option key={s}>{s}</option>)}</select><select aria-label="Filter assignment status" value={boardStatus} onChange={e=>setBoardStatus(e.target.value)}><option value="All">All statuses</option>{['Assigned','In progress','Completed'].map(s=><option key={s}>{s}</option>)}</select><span className="board-count">{boardRows.length} technicians</span></div>
+                  <div className="timeline-scroll">
+                    <div className="gantt-grid"><div className="gantt-grid-header">Technician / utilisation</div><div className="gantt-hours">{Array.from({length:TOTAL_HOURS}).map((_,i)=><div key={i} className="gantt-hour-cell">{String(DAY_START_HOUR+i).padStart(2,'0')}:00</div>)}</div></div>
+                    {boardRows.map((t,ti)=>{
+                      const assignments=(t.assignments||[]).filter(a=>boardStatus==='All'||a.status===boardStatus);
+                      const util=t.planned_utilisation;
+                      const timeToPct=time=>{const [h,m]=time.split(':').map(Number);return ((h+m/60-DAY_START_HOUR)/TOTAL_HOURS)*100;};
+                      return <div className="gantt-row" key={t.id}><div className="gantt-tech-cell"><div className="gantt-tech-name"><div className="tech-avatar" style={{background:AVATAR_COLORS[ti%4]}}>{initials(t.name)}</div>{t.name}</div><div className="gantt-tech-skills">{(t.skills||[]).map(s=><span className="gantt-tech-skill" key={s}>{s}</span>)}</div><div className="gantt-tech-status"><span className={'status-dot '+(!t.is_active||!t.shift_start?'red':util>=80?'amber':'green')}/>{!t.is_active?'Inactive':!t.shift_start?'Off shift':util+'% utilised · '+minutesText(t.free_minutes ?? Math.max(0,480-t.planned_minutes))+' free'}</div></div><div className="gantt-track">
+                        {t.is_active && t.shift_start && <div className="gantt-shift-band" style={{left:Math.max(0,timeToPct(t.shift_start))+'%',width:Math.max(0,Math.min(100,timeToPct(t.shift_end))-Math.max(0,timeToPct(t.shift_start)))+'%'}}/>}
+                        {assignments.length===0 && <div className="gantt-empty-row">{t.shift_start && t.is_active?'Available':'Unavailable'}</div>}
+                        {assignments.map(a=>{const start=new Date(a.planned_start),end=new Date(a.planned_end);const left=Math.max(0,timeToPct(start.toTimeString().slice(0,5)));const right=Math.min(100,timeToPct(end.toTimeString().slice(0,5)));return right>left && <button key={a.id} className={`gantt-job p-${a.priority.toLowerCase()} s-${a.status.toLowerCase().replace(' ','-')}`} style={{left:left+'%',width:(right-left)+'%'}} title={a.job_summary+' · '+start.toTimeString().slice(0,5)+'–'+end.toTimeString().slice(0,5)} onClick={()=>openEvents(a.work_order_id)}><span className="gantt-job-title">{a.job_summary}</span><span className="gantt-job-time">{start.toTimeString().slice(0,5)}–{end.toTimeString().slice(0,5)}</span></button>})}
+                      </div></div>
+                    })}
+                    {!boardRows.length && <div className="empty">No technicians match these filters.</div>}
                   </div>
-                  <form onSubmit={createOrder}>
-                    <div className="form-grid">
-                      <input name="customer_ref" placeholder="Customer Ref" required />
-                      <input name="job_summary" placeholder="Job Summary" required />
-                      <select name="required_skill_id" defaultValue="1">
-                        <option value="1">Electrical</option>
-                        <option value="2">Plumbing</option>
-                        <option value="3">HVAC</option>
-                        <option value="4">General</option>
-                      </select>
-                      <select name="priority" defaultValue="Medium">
-                        <option>Low</option><option>Medium</option><option>High</option>
-                      </select>
-                      <input name="planned_duration_minutes" type="number" placeholder="Duration (min)" required />
-                      <input name="service_address" placeholder="Address" />
-                      <button type="submit" className="btn">+ Create</button>
-                    </div>
-                  </form>
-                </div>
-              )}
-
-              <div className="panel">
-                <div className="panel-header">
-                  <div>
-                    <div className="panel-title">Jobs ({filteredOrders.length})</div>
-                    <div className="panel-sub">Filter by status</div>
-                  </div>
-                  <button className="btn btn-ghost btn-sm" onClick={loadOrders}>↻ Refresh</button>
-                </div>
-
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16 }}>
-                  {statuses.map(s => (
-                    <button key={s}
-                      className={`btn btn-sm ${filterStatus === s ? '' : 'btn-ghost'}`}
-                      onClick={() => setFilterStatus(s)}>
-                      {s}
-                    </button>
-                  ))}
-                </div>
-
-                {filteredOrders.length === 0 && <div className="empty">No jobs match this filter.</div>}
-
-                {filteredOrders.map(o => (
-                  <div key={o.id} className="order-card">
-                    <div className="order-head">
-                      <div>
-                        <div className="order-title">#{o.id} · {o.job_summary}</div>
-                        <div className="order-meta">
-                          {o.customer_ref} · {o.required_skill} · {o.planned_duration_minutes} min
-                          {o.service_address ? ' · ' + o.service_address : ''}
-                        </div>
-                      </div>
-                      <div style={{ display: 'flex', gap: 6 }}>
-                        <PriorityBadge priority={o.priority} />
-                        <StatusBadge status={o.status} />
-                      </div>
-                    </div>
-
-                    {o.status === 'Planned' && o.unassigned_reason && (
-                      <div style={{ fontSize: 11, color: '#92400e', background: '#fef3c7', padding: '6px 10px', borderRadius: 6, marginTop: 8 }}>
-                        ℹ️ {o.unassigned_reason}
-                      </div>
-                    )}
-
-                    {role === 'Dispatcher' && o.status === 'Planned' && (
-                      <div style={{ marginTop: 10 }}>
-                        <button className="btn btn-sm" onClick={() => openAssign(o)}>
-                          🚀 Assign (Smart Match)
-                        </button>
-                      </div>
-                    )}
-
-                    {role === 'Dispatcher' && o.status === 'Assigned' && (
-                      <div style={{ marginTop: 10 }}>
-                        <button type="button" className="btn btn-danger btn-sm" onClick={() => cancelOrder(o.id)}>Cancel</button>
-                      </div>
-                    )}
-
-                    {(o.status === 'Assigned' || o.status === 'Completed' || o.status === 'Cancelled' || o.status === 'In progress') && (
-                      <button className="btn btn-ghost btn-sm" style={{ marginTop: 8 }} onClick={() => openEvents(o.id)}>
-                        🕘 History
-                      </button>
-                    )}
-
-                    {role === 'Technician' && o.status === 'Assigned' && (
-                      <form onSubmit={e => completeOrder(e, o.id)} className="inline-form">
-                        <input name="notes" placeholder="Completion notes" required style={{ maxWidth: 300 }} />
-                        <input name="actual_minutes" type="number" placeholder="Actual min" required style={{ maxWidth: 130 }} />
-                        <button type="submit" className="btn btn-success btn-sm">Complete</button>
-                      </form>
-                    )}
-                  </div>
-                ))}
+                  <div className="timeline-legend"><span><i className="legend-shift"/> On shift</span><span><i style={{background:'#b6cce7'}}/> Assigned</span><span><i style={{background:'#e4c587'}}/> In progress</span><span><i style={{background:'#c9d1d9'}}/> Completed</span></div>
+                </section>
+                <aside className="assign-panel">
+                  {!assignOrder ? <><div className="panel-header"><div><h2 className="panel-title">Unassigned queue</h2><div className="panel-sub">{unassigned.length} pending work orders</div></div><span className="queue-count">{unassigned.length}</span></div>
+                  {unassigned.map(o=><div className="dispatch-queue-card" key={o.id}><div className="queue-card-top"><span>WO-{String(o.id).padStart(3,'0')}</span><PriorityBadge priority={o.priority}/></div><strong>{o.job_summary}</strong><div className="queue-card-meta">{o.required_skill} · {o.planned_duration_minutes} min</div>{o.unassigned_reason&&<div className="reason-text">{o.unassigned_reason}</div>}{role==='Dispatcher'&&<button className="btn btn-ghost full-width" onClick={()=>openAssign(o)}>Find technician <ArrowRight size={15}/></button>}</div>)}{!unassigned.length&&<div className="empty"><CheckCircle2 size={26}/><strong>Queue is clear</strong><span>No unassigned work orders.</span></div>}</>:
+                  <><div className="panel-header"><div><h2 className="panel-title">{assignOrder.status==='Assigned'?'Reschedule':'Assign technician'}</h2><div className="panel-sub">Select a service window</div></div><button className="icon-btn" aria-label="Close assignment" onClick={()=>setAssignOrder(null)}><X size={18}/></button></div><div className="selected-order"><span>WO-{String(assignOrder.id).padStart(3,'0')}</span><strong>{assignOrder.job_summary}</strong><span>{assignOrder.required_skill} · {assignOrder.planned_duration_minutes} min</span></div>
+                    <div className="assign-dates"><label>Planned start<input type="datetime-local" value={assignStart} onChange={e=>{setAssignStart(e.target.value);const d=new Date(e.target.value);if(!isNaN(d))setAssignEnd(localTime(new Date(d.getTime()+Number(assignOrder.planned_duration_minutes)*60000)));}}/></label><label>Planned end<input type="datetime-local" value={assignEnd} onChange={e=>setAssignEnd(e.target.value)}/></label></div>
+                    <div className="candidate-heading">Available technicians <span>{availableCount} eligible</span></div>
+                    {candidateLoading?<div className="empty">Checking availability…</div>:!assignStart||!assignEnd||assignStart>=assignEnd?<div className="alert alert-error">Start must be before end.</div>:!candidates.length?<div className="alert alert-error">No technician has the required skill.</div>:!availableCount&&<div className="alert alert-error">No qualified technician is available in this time window.</div>}
+                    {candidates.map(c=><button type="button" key={c.id} disabled={!c.available} className={`candidate ${selectedTechId===c.id?'selected':''}`} onClick={()=>setSelectedTechId(c.id)}><div className="candidate-top"><strong>{c.name}</strong><span className={`badge ${c.available?'badge-active':'badge-inactive'}`}>{c.available?'Available':'Unavailable'}</span></div><div className="candidate-meta">{c.available?c.match_label+' · '+c.match_score+'% match':!c.is_active?'Technician inactive':!c.shift_fit?'Outside shift':c.conflicts?.length?'Overlapping assignment':'Unavailable'}</div></button>)}
+                    <button className="btn full-width" disabled={!selectedTechId||busy||candidateLoading} onClick={doAssign}>{busy?'Saving…':'Confirm assignment'}<ArrowRight size={16}/></button>
+                  </>}
+                </aside>
               </div>
             </>
           )}
 
+          {/* WORK ORDERS */}
+          {tab==='orders' && <section className="panel orders-panel">
+            <div className="panel-header"><div><h2 className="panel-title">All work orders</h2><div className="panel-sub">{filteredOrders.length} of {orders.length} orders</div></div><button className="btn btn-ghost btn-sm" onClick={loadOrders}><RefreshCw size={14}/> Refresh</button></div>
+            <div className="order-filters"><div className="filter-tabs">{statuses.map(s=><button type="button" key={s} className={filterStatus===s?'active':''} onClick={()=>setFilterStatus(s)}>{s} <span>{s==='All'?orders.length:orders.filter(o=>o.status===s).length}</span></button>)}</div><div className="inline-search"><Search size={16}/><input aria-label="Filter work orders" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search jobs…"/></div></div>
+            <div className="table-wrap"><table className="orders-table"><thead><tr><th>Work order</th><th>Skill / duration</th><th>Priority</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+              {filteredOrders.map(o=><tr key={o.id}><td><span className="order-id">WO-{String(o.id).padStart(3,'0')}</span><strong className="table-job-title">{o.job_summary}</strong><span className="table-secondary">{o.customer_ref}{o.service_address?' · '+o.service_address:''}</span>{o.status==='Planned'&&o.unassigned_reason&&<span className="table-secondary reason-text">{o.unassigned_reason}</span>}</td><td><span className="badge badge-skill">{o.required_skill}</span><span className="table-secondary">{o.planned_duration_minutes} min planned{o.actual_minutes != null?' · '+o.actual_minutes+' min actual':''}</span></td><td><PriorityBadge priority={o.priority}/></td><td><StatusBadge status={o.status}/></td><td><div className="table-actions">{role==='Dispatcher'&&['Planned','Assigned'].includes(o.status)&&<><button className="btn btn-sm" onClick={()=>openAssign(o)}>{o.status==='Assigned'?'Reschedule':'Assign'}<ArrowRight size={14}/></button><button className="btn btn-ghost btn-sm" onClick={()=>{if(window.confirm('Cancel this work order? Any assigned capacity will be released.'))cancelOrder(o.id);}}>Cancel</button></>}{o.status!=='Planned'&&<button className="icon-btn" title="Activity history" aria-label="Activity history" onClick={()=>openEvents(o.id)}><History size={17}/></button>}{role==='Technician'&&o.status==='Assigned'&&<button className="btn btn-sm" onClick={()=>startOrder(o.id)}><Play size={14}/> Start work</button>}</div>{role==='Technician'&&o.status==='In progress'&&<form onSubmit={e=>completeOrder(e,o.id)} className="completion-form"><input name="notes" aria-label="Completion notes" placeholder="Completion notes" required/><input name="actual_minutes" aria-label="Actual minutes" type="number" min="1" placeholder="Actual min" required/><button type="submit" className="btn btn-success btn-sm">Complete</button></form>}</td></tr>)}
+            </tbody></table>{!filteredOrders.length&&<div className="empty"><ClipboardList size={29}/><strong>No matching orders</strong><span>Try another search or status filter.</span></div>}</div>
+          </section>}
+          {createOpen&&role==='Dispatcher'&&<div className="modal-backdrop" onClick={()=>setCreateOpen(false)}><div className="modal create-modal" role="dialog" aria-modal="true" aria-label="Create work order" onClick={e=>e.stopPropagation()}><div className="panel-header"><div><h2 className="modal-title">New work order</h2><div className="modal-sub">Enter the service request details.</div></div><button className="icon-btn" aria-label="Close form" onClick={()=>setCreateOpen(false)}><X size={20}/></button></div><form onSubmit={createOrder}><div className="form-fields"><label>Customer reference<input name="customer_ref" placeholder="e.g. CUST-005" required maxLength="100"/></label><label>Job summary<input name="job_summary" placeholder="e.g. Replace circuit breaker" required maxLength="255"/></label><label>Required skill<select name="required_skill_id" required><option value="">Select skill</option>{skills.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></label><label>Priority<select name="priority" defaultValue="Medium"><option>Low</option><option>Medium</option><option>High</option></select></label><label>Planned duration (minutes)<input name="planned_duration_minutes" type="number" min="1" step="1" required placeholder="60"/></label><label>Service address<input name="service_address" placeholder="Service location" required maxLength="255"/></label></div><div className="modal-actions"><button type="button" className="btn btn-ghost" onClick={()=>setCreateOpen(false)}>Cancel</button><button type="submit" className="btn"><Plus size={16}/> Create work order</button></div></form></div></div>}
           {/* TECHNICIANS */}
           {tab === 'techs' && (
             <div className="panel">
@@ -807,12 +528,12 @@ export default function App() {
                   <div className="panel-title">Technician Directory</div>
                   <div className="panel-sub">Skills, status and shifts</div>
                 </div>
-                <button className="btn btn-ghost btn-sm" onClick={loadTechs}>↻ Refresh</button>
+                <button className="btn btn-ghost btn-sm" onClick={loadTechs}><RefreshCw size={16}/> Refresh</button>
               </div>
               <div className="table-wrap">
                 <table>
                   <thead>
-                    <tr><th>ID</th><th>Name</th><th>Status</th><th>Skills</th></tr>
+                    <tr><th>ID</th><th>Name</th><th>Status</th><th>Skills</th><th>Shift (weekdays)</th></tr>
                   </thead>
                   <tbody>
                     {techs.map(t => (
@@ -826,7 +547,7 @@ export default function App() {
                         </td>
                         <td>{(t.skills || '').split(',').map(s => (
                           <span key={s} className="badge badge-skill" style={{ marginRight: 4 }}>{s}</span>
-                        ))}</td>
+                        ))}</td><td>{t.shift_start? t.shift_start.slice(0,5)+'–'+t.shift_end.slice(0,5):'—'}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -834,6 +555,8 @@ export default function App() {
               </div>
             </div>
           )}
+
+          {techOpen&&role==='Dispatcher'&&<div className="modal-backdrop" onClick={()=>setTechOpen(false)}><div className="modal create-modal" role="dialog" aria-modal="true" aria-label="New technician" onClick={e=>e.stopPropagation()}><div className="panel-header"><div><h2 className="modal-title">New technician</h2><div className="modal-sub">Set skills and weekday shift availability.</div></div><button className="icon-btn" aria-label="Close technician form" onClick={()=>setTechOpen(false)}><X size={20}/></button></div><form onSubmit={createTechnician}><div className="form-fields"><label>Full name<input name="name" required maxLength="100"/></label><label className="checkbox-label"><input name="is_active" type="checkbox" defaultChecked/> Active technician</label><label>Shift start<input name="start_time" type="time" defaultValue="09:00" required/></label><label>Shift end<input name="end_time" type="time" defaultValue="17:00" required/></label></div><fieldset className="skill-field"><legend>Skill tags</legend>{skills.map(s=><label key={s.id}><input type="checkbox" name="skills" value={s.id}/>{s.name}</label>)}</fieldset><div className="modal-actions"><button className="btn btn-ghost" type="button" onClick={()=>setTechOpen(false)}>Cancel</button><button className="btn" type="submit"><Plus size={16}/> Add technician</button></div></form></div></div>}
 
           {/* CLIENTS */}
           {tab === 'clients' && (
@@ -843,7 +566,7 @@ export default function App() {
                   <div className="panel-title">Clients ({clients.length})</div>
                   <div className="panel-sub">Grouped by customer reference</div>
                 </div>
-                <button className="btn btn-ghost btn-sm" onClick={loadClients}>↻ Refresh</button>
+                <button className="btn btn-ghost btn-sm" onClick={loadClients}><RefreshCw size={16}/> Refresh</button>
               </div>
               <div className="table-wrap">
                 <table>
@@ -943,9 +666,9 @@ export default function App() {
                   <div className="panel-title">System Alerts ({alerts.length})</div>
                   <div className="panel-sub">Live monitoring</div>
                 </div>
-                <button className="btn btn-ghost btn-sm" onClick={loadAlerts}>↻ Refresh</button>
+                <button className="btn btn-ghost btn-sm" onClick={loadAlerts}><RefreshCw size={16}/> Refresh</button>
               </div>
-              {alerts.length === 0 && <div className="empty">✅ No alerts. All systems healthy!</div>}
+              {alerts.length === 0 && <div className="empty"><CheckCircle2 size={16}/> No alerts. No alerts currently reported.</div>}
               {alerts.map((a, i) => (
                 <div key={i} className={`alert ${a.type === 'danger' ? 'alert-error' : 'alert-success'}`} style={{ marginBottom: 12 }}>
                   <div>
@@ -965,7 +688,7 @@ export default function App() {
                   <div className="panel-title">Skills & Services ({skills.length})</div>
                   <div className="panel-sub">Manage service categories</div>
                 </div>
-                <button className="btn btn-ghost btn-sm" onClick={loadSkills}>↻ Refresh</button>
+                <button className="btn btn-ghost btn-sm" onClick={loadSkills}><RefreshCw size={16}/> Refresh</button>
               </div>
               <div className="table-wrap">
                 <table>
@@ -995,7 +718,7 @@ export default function App() {
                   <div className="panel-title">Job Types ({jobTypes.length})</div>
                   <div className="panel-sub">Service categories grouped by skill</div>
                 </div>
-                <button className="btn btn-ghost btn-sm" onClick={loadJobTypes}>↻ Refresh</button>
+                <button className="btn btn-ghost btn-sm" onClick={loadJobTypes}><RefreshCw size={16}/> Refresh</button>
               </div>
               <div className="table-wrap">
                 <table>
@@ -1040,7 +763,7 @@ export default function App() {
                     <div className="stats-grid">
                       {Object.entries(workflows.counts).map(([status, count]) => (
                         <div key={status} className="stat-card blue">
-                          <div className="stat-icon">📊</div>
+                          <div className="stat-icon"><CalendarRange size={20}/></div>
                           <div className="stat-label">{status}</div>
                           <div className="stat-value">{count}</div>
                         </div>
@@ -1130,7 +853,7 @@ export default function App() {
 
       {eventsModal && (
         <div className="modal-backdrop" onClick={() => setEventsModal(null)}>
-          <div className="modal" onClick={e => e.stopPropagation()}>
+          <div className="modal" role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}>
             <div className="modal-title">Activity Timeline · Order #{eventsModal.orderId}</div>
             <div className="modal-sub">Full audit trail</div>
             {eventsModal.events.length === 0 && <div className="empty">No events yet</div>}

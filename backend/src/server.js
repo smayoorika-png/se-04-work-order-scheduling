@@ -219,11 +219,13 @@ app.get('/api/schedule/week', async (req, res) => {
 // GET /api/technicians?skill=&start=&end=
 app.get('/api/technicians', async (req, res) => {
   try {
-    const { skill, start, end } = req.query;
+    const { skill, start, end, work_order_id } = req.query;
     const [techs] = await pool.query(`
       SELECT t.id, t.name, t.is_active,
              GROUP_CONCAT(DISTINCT s.name) AS skills,
-             GROUP_CONCAT(DISTINCT s.id) AS skill_ids
+             GROUP_CONCAT(DISTINCT s.id) AS skill_ids,
+             (SELECT MIN(start_time) FROM shifts WHERE technician_id=t.id) AS shift_start,
+             (SELECT MAX(end_time) FROM shifts WHERE technician_id=t.id) AS shift_end
       FROM technicians t
       LEFT JOIN technician_skills ts ON ts.technician_id = t.id
       LEFT JOIN skills s ON s.id = ts.skill_id
@@ -232,11 +234,12 @@ app.get('/api/technicians', async (req, res) => {
     `);
     let result = techs;
     if (skill) {
-      result = techs.filter(t => (t.skills || '').toLowerCase().includes(skill.toLowerCase()));
+      result = techs.filter(t => (t.skills || '').toLowerCase().split(',').includes(skill.toLowerCase()));
     }
     if (start && end) {
       const startDate = new Date(start);
       const endDate = new Date(end);
+      if (!(startDate < endDate)) return res.status(400).json({success:false,message:'Start must be before end'});
       const dayOfWeek = (startDate.getDay() + 6) % 7;
       for (const t of result) {
         const [shiftRows] = await pool.query(
@@ -250,13 +253,13 @@ app.get('/api/technicians', async (req, res) => {
           const e = endDate.toTimeString().slice(0, 8);
           t.shift_start = shiftRows[0].start_time;
           t.shift_end = shiftRows[0].end_time;
-          t.shift_fit = s >= shiftRows[0].start_time && e <= shiftRows[0].end_time;
+          t.shift_fit = startDate.toDateString() === endDate.toDateString() && s >= shiftRows[0].start_time && e <= shiftRows[0].end_time;
         }
         const [existing] = await pool.query(
           `SELECT id, planned_start, planned_end, status FROM schedule_assignments
            WHERE technician_id = ? AND status IN ('Assigned','In progress')
-             AND planned_start < ? AND planned_end > ?`,
-          [t.id, endDate, startDate]
+             AND work_order_id <> ? AND planned_start < ? AND planned_end > ?`,
+          [t.id, Number(work_order_id)||0, endDate, startDate]
         );
         t.conflicts = existing;
         t.available = t.is_active && t.shift_fit && existing.length === 0;
@@ -274,7 +277,7 @@ app.get('/api/technicians', async (req, res) => {
         );
 
         const hasSkill = skill
-          ? (t.skills || '').toLowerCase().includes(skill.toLowerCase())
+          ? (t.skills || '').toLowerCase().split(',').includes(skill.toLowerCase())
           : true;
         const skillScore = hasSkill ? 50 : 0;
         const availScore = t.available ? 30 : 0;
@@ -294,6 +297,27 @@ app.get('/api/technicians', async (req, res) => {
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
+});
+
+// Create a technician with a weekday shift and skill tags atomically.
+app.post('/api/technicians', requireRole('Dispatcher'), async (req,res) => {
+  const { name, is_active=true, skill_ids, start_time, end_time } = req.body;
+  const validTime = v => typeof v==='string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v);
+  if (typeof name!=='string' || !name.trim() || name.length>100 ||
+      !Array.isArray(skill_ids) || !skill_ids.length || !skill_ids.every(Number.isInteger) ||
+      !validTime(start_time) || !validTime(end_time) || start_time>=end_time || typeof is_active!=='boolean') {
+    return res.status(400).json({success:false,message:'Name, skills and valid shift start/end are required'});
+  }
+  const conn=await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [result]=await conn.query('INSERT INTO technicians (name,is_active) VALUES (?,?)',[name.trim(),is_active]);
+    const id=result.insertId;
+    for (const skill of new Set(skill_ids)) await conn.query('INSERT INTO technician_skills (technician_id,skill_id) VALUES (?,?)',[id,skill]);
+    for(let day=0;day<5;day++) await conn.query('INSERT INTO shifts (technician_id,day_of_week,start_time,end_time) VALUES (?,?,?,?)',[id,day,start_time,end_time]);
+    await conn.commit();res.status(201).json({success:true,data:{id}});
+  } catch(error){await conn.rollback();res.status(400).json({success:false,message:'Unable to create technician; check skill tags and shift values'});}
+  finally{conn.release();}
 });
 
 // GET /api/work-orders/:id/events
@@ -385,10 +409,12 @@ app.get('/api/workflows', async (req, res) => {
 app.get('/api/work-orders', async (req, res) => {
   try {
     const [rows] = await pool.query(
-      `SELECT wo.*, s.name AS required_skill
+      `SELECT wo.*, s.name AS required_skill, sa.technician_id, sa.planned_start, sa.planned_end, sa.actual_minutes, sa.actual_start, sa.actual_end, sa.notes
        FROM work_orders wo
        JOIN skills s ON s.id = wo.required_skill_id
-       ORDER BY wo.id DESC`
+       LEFT JOIN schedule_assignments sa ON sa.id=(SELECT MAX(id) FROM schedule_assignments WHERE work_order_id=wo.id)
+       WHERE (? <> 'Technician' OR sa.technician_id=?)
+       ORDER BY wo.id DESC`, [req.headers['x-role'] || '', Number(req.headers['x-technician-id']) || 0]
     );
     for (const wo of rows) {
       if (wo.status === 'Planned') {
@@ -400,7 +426,7 @@ app.get('/api/work-orders', async (req, res) => {
         );
         wo.unassigned_reason = techs.length === 0
           ? 'No active technician has skill: ' + wo.required_skill
-          : techs.length + ' qualified technician(s) available — assign from Dispatch Board';
+          : techs.length + ' skill-qualified technician(s); select a time to check availability';
       }
     }
     res.json({ success: true, data: rows });
@@ -440,24 +466,47 @@ app.post('/api/work-orders/:id/assign', requireRole('Dispatcher'), async (req, r
   }
 });
 
+// Start work and preserve the actual start independently of planned time.
+app.post('/api/work-orders/:id/start', requireRole('Technician'), async (req, res) => {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [orders] = await conn.query("SELECT status FROM work_orders WHERE id=? FOR UPDATE", [req.params.id]);
+    if (orders[0]?.status !== 'Assigned') throw new Error('Only assigned work can be started');
+    const [rows] = await conn.query("SELECT id, technician_id FROM schedule_assignments WHERE work_order_id=? AND status='Assigned' FOR UPDATE", [req.params.id]);
+    if (rows.length !== 1) throw new Error('Expected one active assignment');
+    if (rows[0].technician_id !== Number(req.headers['x-technician-id'])) throw new Error('Work order is not assigned to this technician');
+    await conn.query("UPDATE schedule_assignments SET status='In progress', actual_start=NOW(), version=version+1 WHERE id=?", [rows[0].id]);
+    await conn.query("UPDATE work_orders SET status='In progress', version=version+1 WHERE id=?", [req.params.id]);
+    await conn.query("INSERT INTO schedule_events (work_order_id, assignment_id, event_type) VALUES (?,?,'STARTED')", [req.params.id,rows[0].id]);
+    await conn.commit();
+    res.json({success:true});
+  } catch (err) {
+    await conn.rollback(); res.status(400).json({success:false,message:err.message});
+  } finally { conn.release(); }
+});
+
 app.post('/api/work-orders/:id/complete', requireRole('Technician'), async (req, res) => {
-  const { notes, actual_minutes, actual_start, actual_end } = req.body;
-  if (!notes || !notes.trim() || !actual_minutes || actual_minutes <= 0) {
+  const { notes, actual_minutes } = req.body;
+  if (typeof notes !== 'string' || !notes.trim() || !Number.isInteger(actual_minutes) || actual_minutes <= 0) {
     return res.status(400).json({ success: false, message: 'Completion notes and positive actual_minutes required' });
   }
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
+    const [orders] = await conn.query('SELECT status FROM work_orders WHERE id=? FOR UPDATE', [req.params.id]);
+    if (orders[0]?.status !== 'In progress') throw new Error('Start the work order before completing it');
     const [rows] = await conn.query(
-      "SELECT id FROM schedule_assignments WHERE work_order_id=? AND status IN ('Assigned','In progress') FOR UPDATE",
+      "SELECT id, technician_id FROM schedule_assignments WHERE work_order_id=? AND status='In progress' FOR UPDATE",
       [req.params.id]
     );
-    if (rows.length === 0) throw new Error('No active assignment to complete');
+    if (rows.length !== 1) throw new Error('No active assignment to complete');
+    if (rows[0].technician_id !== Number(req.headers['x-technician-id'])) throw new Error('Work order is not assigned to this technician');
     await conn.query(
-      "UPDATE schedule_assignments SET status='Completed', notes=?, actual_minutes=?, actual_start=COALESCE(?, actual_start), actual_end=COALESCE(?, NOW()), version=version+1 WHERE id=?",
-      [notes, actual_minutes, actual_start || null, actual_end || null, rows[0].id]
+      "UPDATE schedule_assignments SET status='Completed', notes=?, actual_minutes=?, actual_end=NOW(), version=version+1 WHERE id=?",
+      [notes.trim(), actual_minutes, rows[0].id]
     );
-    await conn.query("UPDATE work_orders SET status='Completed' WHERE id=?", [req.params.id]);
+    await conn.query("UPDATE work_orders SET status='Completed', version=version+1 WHERE id=?", [req.params.id]);
     await conn.query(
       "INSERT INTO schedule_events (work_order_id, assignment_id, event_type, payload) VALUES (?,?,'COMPLETED',?)",
       [req.params.id, rows[0].id, JSON.stringify({ notes, actual_minutes })]
@@ -474,14 +523,16 @@ app.post('/api/work-orders/:id/cancel', requireRole('Dispatcher'), async (req, r
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
+    const [orders] = await conn.query('SELECT status FROM work_orders WHERE id=? FOR UPDATE', [req.params.id]);
+    if (!['Planned','Assigned'].includes(orders[0]?.status)) throw new Error('Only planned or assigned work can be cancelled');
     const [rows] = await conn.query(
       "SELECT id FROM schedule_assignments WHERE work_order_id=? AND status='Assigned' FOR UPDATE",
       [req.params.id]
     );
     if (rows.length) {
-      await conn.query("UPDATE schedule_assignments SET status='Cancelled' WHERE id=?", [rows[0].id]);
+      await conn.query("UPDATE schedule_assignments SET status='Cancelled', version=version+1 WHERE work_order_id=? AND status='Assigned'", [req.params.id]);
     }
-    await conn.query("UPDATE work_orders SET status='Cancelled' WHERE id=?", [req.params.id]);
+    await conn.query("UPDATE work_orders SET status='Cancelled', version=version+1 WHERE id=?", [req.params.id]);
     await conn.query("INSERT INTO schedule_events (work_order_id, event_type) VALUES (?, 'CANCELLED')", [req.params.id]);
     await conn.commit();
     res.json({ success: true });
@@ -524,13 +575,16 @@ app.get('/api/workload', async (req, res) => {
          WHERE ts.technician_id = ?`,
         [t.id]
       );
-      const activeAssigns = assigns.filter(a => a.status !== 'Completed');
+      const activeAssigns = assigns;
       const total = activeAssigns.reduce(
         (sum, a) => sum + (new Date(a.planned_end) - new Date(a.planned_start)) / 60000, 0
       );
       t.assignments = assigns;
       t.planned_minutes = total;
-      t.planned_utilisation = Math.round((total / 480) * 100);
+      const timeMinutes = value => { const [h,m] = value.split(':').map(Number); return h*60+m; };
+      const shiftMinutes = shiftRows.length && t.is_active ? timeMinutes(shiftRows[0].end_time) - timeMinutes(shiftRows[0].start_time) : 0;
+      t.planned_utilisation = shiftMinutes > 0 ? Math.round(total / shiftMinutes * 100) : 0;
+      t.free_minutes = Math.max(0, shiftMinutes-total);
       t.shift_start = shiftRows[0]?.start_time || null;
       t.shift_end = shiftRows[0]?.end_time || null;
       t.skills = skillRows.map(s => s.name);

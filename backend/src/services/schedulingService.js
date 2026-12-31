@@ -1,4 +1,4 @@
-﻿import { pool } from '../db.js';
+import { pool } from '../db.js';
 
 // Half-open interval overlap: [aStart, aEnd) vs [bStart, bEnd)
 // Back-to-back (aEnd === bStart) is NOT overlap
@@ -49,6 +49,8 @@ export async function assignWorkOrder({ workOrderId, technicianId, plannedStart,
     const start = new Date(plannedStart);
     const end = new Date(plannedEnd);
     if (!(start < end)) throw new Error('Start must be before end');
+    if (start.toDateString() !== end.toDateString()) throw new Error('Assignment must stay within one shift day');
+    if ((end-start)/60000 < wo.planned_duration_minutes) throw new Error('Time window is shorter than planned duration');
 
     // 5. Shift containment (day_of_week: 0=Mon)
     const dayOfWeek = (start.getDay() + 6) % 7;
@@ -64,19 +66,22 @@ export async function assignWorkOrder({ workOrderId, technicianId, plannedStart,
       throw new Error('Assignment outside technician shift');
     }
 
-    // 6. Overlap check (active assignments only)
-   const [existing] = await conn.query(
-  "SELECT id, planned_start, planned_end FROM schedule_assignments WHERE technician_id = ? AND status IN ('Assigned','In progress') FOR UPDATE",
-  [technicianId]
-);
- console.log('DEBUG existing count:', existing.length);
-    console.log('DEBUG existing rows:', JSON.stringify(existing));
-    console.log('DEBUG new interval:', start, end);
+    // 6. Current read under the technician lock: serialize overlap checks.
+    // Rescheduling excludes the existing assignment for this order, then supersedes it.
+    const [previous] = await conn.query(
+      "SELECT id, technician_id, planned_start, planned_end FROM schedule_assignments WHERE work_order_id=? AND status='Assigned' FOR UPDATE", [workOrderId]
+    );
+    const [existing] = await conn.query(
+      "SELECT id, planned_start, planned_end FROM schedule_assignments WHERE technician_id=? AND work_order_id<>? AND status IN ('Assigned','In progress') FOR UPDATE",
+      [technicianId, workOrderId]
+    );
     for (const row of existing) {
-console.log('DEBUG compare:', intervalsOverlap(start, end, row.planned_start, row.planned_end));
       if (intervalsOverlap(start, end, row.planned_start, row.planned_end)) {
         throw new Error('Overlapping assignment exists for this technician');
       }
+    }
+    if (previous.length) {
+      await conn.query("UPDATE schedule_assignments SET status='Cancelled', version=version+1 WHERE work_order_id=? AND status='Assigned'", [workOrderId]);
     }
 
     // 7. Insert assignment
@@ -93,8 +98,8 @@ console.log('DEBUG compare:', intervalsOverlap(start, end, row.planned_start, ro
 
     // 9. Schedule event (same transaction)
     await conn.query(
-      "INSERT INTO schedule_events (work_order_id, assignment_id, event_type, payload) VALUES (?, ?, 'ASSIGNED', ?)",
-      [workOrderId, ins.insertId, JSON.stringify({ technicianId, plannedStart, plannedEnd })]
+      "INSERT INTO schedule_events (work_order_id, assignment_id, event_type, payload) VALUES (?, ?, ?, ?)",
+      [workOrderId, ins.insertId, previous.length ? 'RESCHEDULED' : 'ASSIGNED', JSON.stringify({ technicianId, plannedStart, plannedEnd, previous })]
     );
 
     await conn.commit();

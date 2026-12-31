@@ -1,9 +1,9 @@
-﻿# API Documentation — Work Order Scheduling
+# API Documentation — Work Order Scheduling
 
 Base URL: http://localhost:5000
 
 ## Authentication (Prototype)
-Role via header: x-role: Dispatcher | Technician | Manager
+Role via header: x-role: Dispatcher | Technician | Manager. Technician requests also use x-technician-id (seeded ID). These are demonstration headers, not secure authentication.
 
 ## Endpoints
 
@@ -25,7 +25,7 @@ Response:
 }
 
 ### GET /api/work-orders
-Returns all work orders with required skill name.
+Returns work orders with required skill name and latest assignment/actual time. Technician role returns orders for the selected x-technician-id.
 
 ### POST /api/work-orders (Dispatcher only)
 Headers: x-role: Dispatcher, Content-Type: application/json
@@ -53,10 +53,19 @@ Errors (400):
 - "Technician lacks required skill"
 - "Assignment outside technician shift"
 - "Overlapping assignment exists for this technician"
-- "Cannot assign work order in status: Assigned"
+- "Cannot assign work order in status: In progress"
+- "Time window is shorter than planned duration"
+
+Assigned work can be rescheduled before start; previous assignment is superseded and a RESCHEDULED event preserves the history.
+
+### POST /api/work-orders/:id/start (Technician only)
+Headers: x-role: Technician, x-technician-id: 1
+No request body. Sets status to In progress and stores actual_start.
+Response: { "success": true }
 
 ### POST /api/work-orders/:id/complete (Technician only)
-Headers: x-role: Technician
+Headers: x-role: Technician, x-technician-id: 1
+The order must be In progress and belong to that technician.
 Body:
 {
   "notes": "Fixed the fan",
@@ -136,3 +145,10 @@ Response: { success: true, data: [{ id: 1, job_type: "Electrical", total_jobs: 3
 ### GET /api/workflows
 Status transition rules + current counts
 Response: { success: true, data: { workflows: [...], counts: { Planned: 8, Assigned: 1, ... } } }
+
+### POST /api/technicians (Dispatcher only)
+Example JSON:
+```json
+{"name":"Maya Silva","is_active":true,"skill_ids":[1,4],"start_time":"09:00","end_time":"17:00"}
+```
+Creates technician, skill references and Mon–Fri shifts transactionally. Response: HTTP 201 with new technician id.

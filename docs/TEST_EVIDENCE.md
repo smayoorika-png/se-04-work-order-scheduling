@@ -1,4 +1,4 @@
-﻿
+
 ## Additional Tests (UI/UX)
 
 | Test ID | Precondition | Action | Expected | Pass/Fail |
@@ -60,4 +60,4 @@ ewStart < existingEnd && existingStart < newEnd
 
 ## Known Failed / Unfinished Tests
 
-None — all TC-01 through TC-15 passed. Gantt block width for boundary-adjacent assignments shows a slight visual truncation (cosmetic only — DB values are exact); documented as a UI limitation.
+Historical evidence above refers to the original revision and is not a claim that it passed again after the UI refresh. See UI_REFRESH_VALIDATION.md. Re-run live database and API tests on the updated code and record actual results before submission.
