@@ -109,3 +109,6 @@ AI tools (ChatGPT/Claude) used for scaffolding, documentation, and review. All c
 | Workflows | Status transition rules |
 | Settings | System info |
 | Help & Support | Docs links |
+
+## 🎬 Demo Video
+[Watch Demo Video](https://drive.google.com/file/d/1nNK3LuPEh4XZHxCRCjqCriecd5x2O-45/view?usp=sharing)
