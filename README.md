@@ -90,3 +90,22 @@ AI tools (ChatGPT/Claude) used for scaffolding, documentation, and review. All c
 - cors ^2.8.6
 - dotenv ^18.0.10
 - nodemon ^3.1.14
+
+## 13-Page Enterprise UI
+
+| Page | Purpose |
+|------|---------|
+| Dashboard | Stat cards, utilisation gauge, status breakdown |
+| Quick Actions | Dispatcher shortcuts + today's summary |
+| Dispatch Board | Gantt timeline + Smart Match assign |
+| Schedule | Week calendar view |
+| Jobs | Create / list / filter / assign / complete / cancel |
+| Technicians | Directory with skills + status |
+| Clients | Grouped by customer_ref |
+| Reports | Tech performance + skill coverage |
+| Alerts | Live monitoring |
+| Skills & Services | Skills with counts |
+| Job Types | Categories grouped by skill |
+| Workflows | Status transition rules |
+| Settings | System info |
+| Help & Support | Docs links |
