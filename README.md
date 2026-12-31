@@ -131,4 +131,4 @@ AI tools (ChatGPT/Claude) were used for scaffolding, documentation, the UI refre
 
 ## Demo Video (original revision)
 The existing recording predates the UI refresh. Record a new 3–5 minute demonstration after testing locally.
-[Watch Demo Video](https://drive.google.com/file/d/1nNK3LuPEh4XZHxCRCjqCriecd5x2O-45/view?usp=sharing)
+[Watch the FieldOps Demonstration](https://drive.google.com/file/d/1BgZ-W6DNklOq3AvYuXYirwV1QtQ_aeWW/view?usp=sharing)
